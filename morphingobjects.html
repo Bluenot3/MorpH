@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Shape-Shifting Voxel Sculptures</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #111;
+        }
+        canvas {
+            display: block;
+        }
+    </style>
+</head>
+<body>
+<script type="module">
+    import * as THREE from 'https://esm.run/three';
+    import { OrbitControls } from 'https://esm.run/three/examples/jsm/controls/OrbitControls.js';
+    import { SimplexNoise } from 'https://esm.run/three/examples/jsm/math/SimplexNoise.js'; // Actually not built-in nicely, let's stick to pure math for shape gen
+
+    // --- Setup Scene ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x101015);
+    scene.fog = new THREE.Fog(0x101015, 20, 60);
+
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 0, 35);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(2); // Requirement
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.appendChild(renderer.domElement);
+
+    // --- Controls ---
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.autoRotate = true;
+    controls.autoRotateSpeed = 1.0;
+
+    // --- Lights ---
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
+    scene.add(ambientLight);
+
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+    dirLight.position.set(10, 20, 10);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 2048;
+    dirLight.shadow.mapSize.height = 2048;
+    scene.add(dirLight);
+
+    const spotLight = new THREE.SpotLight(0xff00ff, 2);
+    spotLight.position.set(-20, 10, 0);
+    spotLight.lookAt(0, 0, 0);
+    scene.add(spotLight);
+
+    const spotLight2 = new THREE.SpotLight(0x00ffff, 2);
+    spotLight2.position.set(20, -10, 0);
+    spotLight2.lookAt(0, 0, 0);
+    scene.add(spotLight2);
+
+    // --- Voxel System ---
+    const voxelSize = 0.6;
+    const totalVoxels = 5000;
+    const geometry = new THREE.BoxGeometry(voxelSize, voxelSize, voxelSize);
+    const material = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.4,
+        metalness: 0.6,
+    });
+
+    const instancedMesh = new THREE.InstancedMesh(geometry, material, totalVoxels);
+    instancedMesh.castShadow = true;
+    instancedMesh.receiveShadow = true;
+    scene.add(instancedMesh);
+
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+
+    // Data storage for transitions
+    const positionsCurrent = new Float32Array(totalVoxels * 3);
+    const positionsStart = new Float32Array(totalVoxels * 3);
+    const positionsTarget = new Float32Array(totalVoxels * 3);
+    
+    // Rotation data for individual voxels to make them tumble
+    const rotationsAxis = [];
+    for(let i=0; i<totalVoxels; i++) {
+        rotationsAxis.push(new THREE.Vector3(Math.random(), Math.random(), Math.random()).normalize());
+    }
+
+    // --- Shape Algorithms ---
+    
+    function getShape(type, index, total) {
+        const pos = new THREE.Vector3();
+        
+        if (type === 0) { // Sphere (Fibonacci Lattice)
+            const offset = 2 / total;
+            const increment = Math.PI * (3 - Math.sqrt(5));
+            const y = ((index * offset) - 1) + (offset / 2);
+            const r = Math.sqrt(1 - Math.pow(y, 2));
+            const phi = ((index + 1) % total) * increment;
+            const radius = 10;
+            pos.x = Math.cos(phi) * r * radius;
+            pos.y = y * radius;
+            pos.z = Math.sin(phi) * r * radius;
+        } 
+        else if (type === 1) { // Cube Grid
+            const dim = Math.ceil(Math.cbrt(total));
+            const spacing = 1.2;
+            const half = (dim * spacing) / 2;
+            
+            const x = index % dim;
+            const y = Math.floor((index / dim)) % dim;
+            const z = Math.floor(index / (dim * dim));
+            
+            pos.x = (x * spacing) - half + (spacing/2);
+            pos.y = (y * spacing) - half + (spacing/2);
+            pos.z = (z * spacing) - half + (spacing/2);
+        }
+        else if (type === 2) { // Torus
+            const tubularSegments = 100; 
+            const radialSegments = Math.ceil(total / tubularSegments);
+            
+            const u = (index % tubularSegments) / tubularSegments * Math.PI * 2;
+            const v = Math.floor(index / tubularSegments) / radialSegments * Math.PI * 2;
+            
+            const radius = 8;
+            const tube = 3.5;
+            
+            pos.x = (radius + tube * Math.cos(v)) * Math.cos(u);
+            pos.y = (radius + tube * Math.cos(v)) * Math.sin(u);
+            pos.z = tube * Math.sin(v);
+        }
+        else if (type === 3) { // Twisted Helix / DNA
+            const t = (index / total) * Math.PI * 10;
+            const radius = 5;
+            const height = 20;
+            const yPos = ((index / total) - 0.5) * height;
+            
+            // Double helix logic
+            const strand = index % 2 === 0 ? 0 : Math.PI;
+            
+            pos.x = Math.cos(t + strand) * radius;
+            pos.y = yPos;
+            pos.z = Math.sin(t + strand) * radius;
+
+            // Add some thickness
+            const spread = (index % 5) * 0.2;
+            pos.x += spread;
+            pos.z += spread;
+        }
+        else if (type === 4) { // Wave Plane
+             const side = Math.ceil(Math.sqrt(total));
+             const spacing = 1.0;
+             const x = (index % side) * spacing - (side * spacing)/2;
+             const z = Math.floor(index / side) * spacing - (side * spacing)/2;
+             const y = Math.sin(x * 0.3) * 4 + Math.cos(z * 0.3) * 4;
+             
+             pos.set(x, y, z);
+        }
+        
+        return pos;
+    }
+
+    // --- Animation State ---
+    let currentShapeIndex = 0;
+    const totalShapes = 5;
+    let transitionStartTime = 0;
+    const transitionDuration = 2.0;
+    const holdDuration = 2.0;
+    let isTransitioning = false;
+    let lastChangeTime = 0;
+
+    // Initialize first shape
+    for (let i = 0; i < totalVoxels; i++) {
+        const p = getShape(currentShapeIndex, i, totalVoxels);
+        positionsCurrent[i * 3] = p.x;
+        positionsCurrent[i * 3 + 1] = p.y;
+        positionsCurrent[i * 3 + 2] = p.z;
+        
+        positionsTarget[i * 3] = p.x;
+        positionsTarget[i * 3 + 1] = p.y;
+        positionsTarget[i * 3 + 2] = p.z;
+    }
+
+    function updateTargets() {
+        currentShapeIndex = (currentShapeIndex + 1) % totalShapes;
+        
+        // Store current positions as start positions
+        for (let i = 0; i < totalVoxels * 3; i++) {
+            positionsStart[i] = positionsCurrent[i];
+        }
+        
+        // Generate new targets
+        for (let i = 0; i < totalVoxels; i++) {
+            const p = getShape(currentShapeIndex, i, totalVoxels);
+            positionsTarget[i * 3] = p.x;
+            positionsTarget[i * 3 + 1] = p.y;
+            positionsTarget[i * 3 + 2] = p.z;
+        }
+    }
+
+    // Easing function (easeInOutCubic)
+    function easeInOutCubic(x) {
+        return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+    }
+
+    // --- Main Loop ---
+    const clock = new THREE.Clock();
+
+    function animate() {
+        requestAnimationFrame(animate);
+
+        const time = clock.getElapsedTime();
+        const delta = clock.getDelta();
+
+        // Handle State Machine
+        if (!isTransitioning) {
+            if (time - lastChangeTime > holdDuration) {
+                isTransitioning = true;
+                transitionStartTime = time;
+                updateTargets();
+            }
+        } else {
+            const progress = (time - transitionStartTime) / transitionDuration;
+            
+            if (progress >= 1) {
+                isTransitioning = false;
+                lastChangeTime = time;
+                // Snap to final
+                for (let i = 0; i < totalVoxels * 3; i++) {
+                    positionsCurrent[i] = positionsTarget[i];
+                }
+            } else {
+                const t = easeInOutCubic(progress);
+                for (let i = 0; i < totalVoxels; i++) {
+                    const i3 = i * 3;
+                    // Add some noise to the transition based on index for a "shattering" effect
+                    const delay = (i / totalVoxels) * 0.3; 
+                    let localT = (progress - delay) / (1 - 0.3);
+                    localT = Math.max(0, Math.min(1, localT));
+                    const easedT = easeInOutCubic(localT);
+
+                    positionsCurrent[i3] = THREE.MathUtils.lerp(positionsStart[i3], positionsTarget[i3], easedT);
+                    positionsCurrent[i3 + 1] = THREE.MathUtils.lerp(positionsStart[i3 + 1], positionsTarget[i3 + 1], easedT);
+                    positionsCurrent[i3 + 2] = THREE.MathUtils.lerp(positionsStart[i3 + 2], positionsTarget[i3 + 2], easedT);
+                }
+            }
+        }
+
+        // Update Instances
+        for (let i = 0; i < totalVoxels; i++) {
+            const i3 = i * 3;
+            dummy.position.set(
+                positionsCurrent[i3],
+                positionsCurrent[i3 + 1],
+                positionsCurrent[i3 + 2]
+            );
+
+            // Dynamic Rotation for fun
+            dummy.rotation.x = time * rotationsAxis[i].x;
+            dummy.rotation.y = time * rotationsAxis[i].y;
+            
+            // Dynamic Scale pulsing
+            const scale = 1 + Math.sin(time * 2 + i * 0.01) * 0.2;
+            dummy.scale.set(scale, scale, scale);
+
+            dummy.updateMatrix();
+            instancedMesh.setMatrixAt(i, dummy.matrix);
+
+            // Color calculation (Rainbow Gradient based on position and time)
+            const px = positionsCurrent[i3];
+            const py = positionsCurrent[i3 + 1];
+            const pz = positionsCurrent[i3 + 2];
+            
+            // HSL colors: hue shifts with position and time
+            const hue = (px * 0.05 + py * 0.05 + time * 0.1) % 1;
+            const sat = 0.8;
+            const light = 0.5 + Math.sin(pz * 0.1 + time) * 0.1;
+            
+            color.setHSL(hue, sat, light);
+            instancedMesh.setColorAt(i, color);
+        }
+
+        instancedMesh.instanceMatrix.needsUpdate = true;
+        instancedMesh.instanceColor.needsUpdate = true;
+
+        controls.update();
+        renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    animate();
+</script>
+</body>
+</html>
